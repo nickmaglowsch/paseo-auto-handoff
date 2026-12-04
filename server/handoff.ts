@@ -52,13 +52,31 @@ async function liveDescendants(paseo: Paseo, rootId: string) {
   const queue = [rootId];
   for (let id = queue.shift(); id; id = queue.shift()) {
     // Children carry their parent in the "paseo.parent-agent-id" label (Paseo 0.19 protocol).
-    const res = await paseo.agents.list({ filter: { labels: { "paseo.parent-agent-id": id }, includeBackground: true } });
-    for (const { agent } of res.entries) {
-      if (agent.status === "running" || agent.status === "initializing") live.push(agent.id);
-      queue.push(agent.id);
-    }
+    let cursor: string | undefined;
+    do {
+      const res = await paseo.agents.list({
+        filter: { labels: { "paseo.parent-agent-id": id }, includeBackground: true },
+        page: { limit: 200, ...(cursor ? { cursor } : {}) },
+      });
+      for (const { agent } of res.entries) {
+        if (agent.status === "running" || agent.status === "initializing") live.push(agent.id);
+        queue.push(agent.id);
+      }
+      cursor = res.pageInfo.hasMore ? (res.pageInfo.nextCursor ?? undefined) : undefined;
+    } while (cursor);
   }
   return live;
+}
+
+const PREDECESSOR_LABEL = "paseo.auto-handoff.predecessor";
+
+// The successor's own label is the durable record of a transfer: it exists even if a metadata write failed.
+async function findSuccessor(paseo: Paseo, agentId: string) {
+  const res = await paseo.agents.list({
+    filter: { labels: { [PREDECESSOR_LABEL]: agentId }, includeBackground: true, includeArchived: true },
+    page: { limit: 1 },
+  });
+  return res.entries[0]?.agent.id;
 }
 
 export async function runHandoff(
@@ -82,6 +100,11 @@ export async function runHandoff(
     if (prior?.phase === "transferred") return `Already handed off to ${prior.successorId}.`;
     if (prior?.phase && !manual) return "Auto handoff is paused for this agent; run /handoff to retry.";
     if (snap.archivedAt) return "Agent is archived.";
+    const existing = await findSuccessor(paseo, agentId);
+    if (existing) {
+      await trySetState(old, { phase: "transferred", successorId: existing });
+      return `Already handed off to ${existing}.`;
+    }
     if (snap.status !== "idle") throw new Error("agent is busy; try again when it is idle");
 
     // Resolve the successor before spending a writer turn.
@@ -111,10 +134,12 @@ export async function runHandoff(
     if (s.writer === "self") {
       // Queue, never interrupt: if the user sends something first, the note is written after it.
       await old.send(writerPrompt(path, "your current task"), { activeTurnBehavior: "queue" });
+      // Baseline right after the daemon accepted our prompt (the agent was idle, so it is the latest
+      // message). Any user message after this one is newer than the note and fails changedSince.
+      await old.refresh();
+      mark = { lastUserMessageAt: old.current()?.lastUserMessageAt };
       const res = await old.waitForFinish(TURN_TIMEOUT_MS);
       if (res.status !== "idle") throw new Error(`writer turn ended with status ${res.status}`);
-      await old.refresh();
-      mark = { lastUserMessageAt: old.current()?.lastUserMessageAt }; // our own prompt is the last one
     } else {
       mark = { lastUserMessageAt: snap.lastUserMessageAt };
       // A different model cannot see this agent's history, so pass the recent timeline.
@@ -139,9 +164,11 @@ export async function runHandoff(
 
     const prompt = `You are continuing work another agent started. Read ${path} first: it is your full briefing. Then check the real state (git status, git diff, git log -5) before you act, since the note can lag behind the code. Continue from "Next steps".`;
     const title = `${(snap.title ?? "Agent").replace(/ \(cont\.\)$/, "")} (cont.)`;
+    if (await findSuccessor(paseo, agentId)) throw new Error("a successor appeared while the note was written");
+    const create = { config, prompt, title, labels: { [PREDECESSOR_LABEL]: agentId }, idempotencyKey: `auto-handoff:${agentId}` };
     const next = old.workspaceId
-      ? await paseo.workspaces.ref(old.workspaceId).agents.create({ config, prompt, title })
-      : await paseo.agents.create({ config, prompt, title, cwd: old.cwd });
+      ? await paseo.workspaces.ref(old.workspaceId).agents.create(create)
+      : await paseo.agents.create({ ...create, cwd: old.cwd });
     successorId = next.id;
     // From here on the transfer happened: never mark failed, never create a second successor.
     await trySetState(old, { phase: "transferred", path, successorId });
@@ -154,7 +181,14 @@ export async function runHandoff(
       })().catch((e: unknown) => `could not check descendants (${e instanceof Error ? e.message : e})`);
       if (!blocker) {
         await note(paseo, agentId, "done", `${msg} Archiving this agent.`);
-        await old.archive().catch((e: unknown) => console.error("[auto-handoff] archive failed", e));
+        // ponytail: last recheck right before archive; a prompt landing in the few ms between the two
+        // calls is not covered. A conditional archive in the SDK would close it.
+        if (!(await changedSince(old, mark).catch(() => true))) {
+          await old.archive().catch((e: unknown) => console.error("[auto-handoff] archive failed", e));
+          return msg;
+        }
+        msg += " Not archived: this agent started new work.";
+        await note(paseo, agentId, "done", msg);
         return msg;
       }
       msg += ` Not archived: ${blocker}.`;
