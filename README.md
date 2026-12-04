@@ -5,7 +5,7 @@ Keeps long agent sessions cheap. Every turn re-reads the whole context, so a ses
 ## How it works
 
 1. After each completed, non-background turn, it reads the agent's last context-window usage.
-2. Past the threshold, a note writer writes `.handoff/<agent id>.md` in the agent's working directory. The `.handoff` folder ignores itself in Git.
+2. Past the threshold, a note writer writes `.handoff/<agent id>-<timestamp>.md` in the agent's working directory. The `.handoff` folder ignores itself in Git.
 3. A successor agent starts in the same workspace with a prompt to read the note and check the real Git state before acting.
 4. The old agent gets a timeline row naming its successor and is archived.
 
@@ -14,7 +14,7 @@ Keeps long agent sessions cheap. Every turn re-reads the whole context, so a ses
 - **Enabled** and **Context threshold**: default 200,000 tokens.
 - **Note writer**: `self` (default) asks the old agent to write its own note. Its context is already cached and it knows why decisions were made. Any `provider/model` value starts a background helper agent that writes the note from the last 400 timeline entries. The helper re-reads that history uncached, so it is rarely cheaper.
 - **Successor model** and **Successor thinking**: empty keeps the old agent's provider, model, mode and thinking. Set them to switch models on handoff, for example to a different family for review.
-- **Archive old agent**: on by default. Archiving an agent also archives its child agents.
+- **Archive old agent**: on by default. Skipped while the old agent has running child agents or started new work, because archiving would stop them.
 
 ## Commands
 
@@ -24,5 +24,7 @@ Keeps long agent sessions cheap. Every turn re-reads the whole context, so a ses
 ## Limits
 
 - The trigger needs a provider that reports context-window usage.
-- A handoff that fails leaves the old agent running and adds a timeline row with the reason.
+- A handoff that fails leaves the old agent running, adds a timeline row with the reason, and pauses auto handoff for that agent until `/handoff`.
+- Each agent hands off at most once. The state is kept in the agent's metadata, so it survives plugin reloads.
+- A successor on the same provider keeps the old agent's provider options. A different provider starts with its defaults.
 - The note writer gets 15 minutes.

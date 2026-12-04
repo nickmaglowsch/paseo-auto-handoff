@@ -1,6 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { inFlight, runHandoff } from "./server/handoff";
-import { DISABLED_KEY, handoffNowRpc, setAgentEnabledRpc, settingsDoc } from "./shared/contracts";
+import { DISABLED_KEY, STATE_KEY, handoffNowRpc, setAgentEnabledRpc, settingsDoc } from "./shared/contracts";
 
 export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(settingsDoc);
@@ -12,7 +12,8 @@ export default function contribute(server: PluginServerContext) {
 
   server.addHook("agent.turn.after", async ({ agent, outcome }, { paseo }) => {
     if (outcome.kind !== "completed" || agent.background) return;
-    if (agent.metadata[DISABLED_KEY] === true || inFlight.has(agent.id)) return;
+    // Any recorded state (writing, transferred, failed) means this agent is not auto-eligible.
+    if (agent.metadata[DISABLED_KEY] === true || agent.metadata[STATE_KEY] || inFlight.has(agent.id)) return;
     const s = await read();
     if (!s.enabled) return;
     const ref = paseo.agents.ref(agent.id);
@@ -25,6 +26,11 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(handoffNowRpc, async ({ agentId }, { paseo }) => {
     const s = await read();
+    const ref = paseo.agents.ref(agentId);
+    await ref.refresh();
+    const state = ref.current()?.metadata?.[STATE_KEY] as { phase?: string } | undefined;
+    if (state?.phase === "transferred") return { message: "Already handed off." };
+    if (state?.phase === "writing" && inFlight.has(agentId)) return { message: "A handoff is already running." };
     void runHandoff(paseo, agentId, s, "manual");
     return { message: "Handoff started. Watch this agent's timeline." };
   });

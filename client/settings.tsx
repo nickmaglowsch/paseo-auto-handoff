@@ -1,33 +1,49 @@
 import { type PluginSurfaceProps, useSettings } from "@getpaseo/plugin/client";
-import { SettingsCard, SettingsInput, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
+import { SettingsAction, SettingsCard, SettingsInput, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
+import { useState } from "react";
 import { Text } from "react-native";
 import { type HandoffSettings, settingsDoc } from "../shared/contracts";
 
+type Draft = Partial<Record<"thresholdTokens" | "writer" | "successorProvider" | "successorThinking", string>>;
+const MODEL = /^[a-z0-9_-]+\/\S+$/i;
+
 export function SettingsScreen({ theme }: PluginSurfaceProps) {
   const st = useSettings(settingsDoc);
+  const [draft, setDraft] = useState<Draft>({});
+  const [error, setError] = useState("");
   if (st.status !== "ready") {
     return <Text style={{ color: theme.colors.foregroundMuted }}>{st.status === "loading" ? "Loading…" : String(st.error)}</Text>;
   }
   const v = st.values;
-  const save = (patch: Partial<HandoffSettings>) => void st.save({ ...v, ...patch }, st.revision);
-  const text = (key: "writer" | "successorProvider" | "successorThinking") => (t: string) => save({ [key]: t.trim() });
+  // Switches save at once; text fields wait for Save so half-typed values never go live.
+  const save = async (patch: Partial<HandoffSettings>) => {
+    if (await st.save({ ...v, ...patch }, st.revision)) setDraft({});
+  };
+  const edit = (key: keyof Draft) => (t: string) => setDraft((d) => ({ ...d, [key]: t.trim() }));
+
+  const saveText = () => {
+    const threshold = draft.thresholdTokens === undefined ? v.thresholdTokens : Number(draft.thresholdTokens);
+    const writer = draft.writer ?? v.writer;
+    const successorProvider = draft.successorProvider ?? v.successorProvider;
+    if (!Number.isInteger(threshold) || threshold < 10_000) return setError("Threshold must be a whole number of at least 10000.");
+    if (writer !== "self" && !MODEL.test(writer)) return setError('Writer must be "self" or provider/model.');
+    if (successorProvider && !MODEL.test(successorProvider)) return setError("Successor model must be provider/model or empty.");
+    setError("");
+    void save({ thresholdTokens: threshold, writer, successorProvider, successorThinking: draft.successorThinking ?? v.successorThinking });
+  };
+  const muted = { color: theme.colors.foregroundMuted };
 
   return (
     <SettingsSection title="Auto handoff">
       <SettingsCard>
-        <SettingsSwitch label="Enabled" value={v.enabled} onValueChange={(enabled) => save({ enabled })} />
-        <SettingsInput label="Context threshold (tokens)" hint="Hand off after a turn that ends above this."
-            initialValue={String(v.thresholdTokens)}
-            onChangeText={(t) => {
-              const n = Number.parseInt(t, 10);
-              if (n > 0) save({ thresholdTokens: n });
-            }}
-          />
-        <SettingsInput label="Note writer" hint='"self" (cheapest, warm cache) or provider/model, e.g. claude/claude-sonnet-5-5' initialValue={v.writer} onChangeText={text("writer")} />
-        <SettingsInput label="Successor model" hint="provider/model. Empty keeps the old agent's model and mode." initialValue={v.successorProvider} placeholder="same as old agent" onChangeText={text("successorProvider")} />
-        <SettingsInput label="Successor thinking" hint="Thinking option id, e.g. xhigh. Empty keeps the old one." initialValue={v.successorThinking} placeholder="same as old agent" onChangeText={text("successorThinking")} />
-        <SettingsSwitch label="Archive old agent" hint="Archiving also archives its child agents." value={v.archiveOld} onValueChange={(archiveOld) => save({ archiveOld })} />
-        {st.saveError ? <Text style={{ color: theme.colors.foregroundMuted }}>{String(st.saveError)}</Text> : null}
+        <SettingsSwitch label="Enabled" value={v.enabled} onValueChange={(enabled) => void save({ enabled })} />
+        <SettingsInput label="Context threshold (tokens)" hint="Hand off after a turn that ends above this." initialValue={String(v.thresholdTokens)} onChangeText={edit("thresholdTokens")} />
+        <SettingsInput label="Note writer" hint='"self" (cheapest, warm cache) or provider/model, e.g. claude/claude-sonnet-5-5' initialValue={v.writer} onChangeText={edit("writer")} />
+        <SettingsInput label="Successor model" hint="provider/model. Empty keeps the old agent's model and mode." initialValue={v.successorProvider} placeholder="same as old agent" onChangeText={edit("successorProvider")} />
+        <SettingsInput label="Successor thinking" hint="Thinking option id, e.g. xhigh. Empty keeps the old one." initialValue={v.successorThinking} placeholder="same as old agent" onChangeText={edit("successorThinking")} />
+        <SettingsAction label="Apply text fields" actionLabel={st.saving ? "Saving…" : "Save"} disabled={st.saving || Object.keys(draft).length === 0} onPress={saveText} />
+        <SettingsSwitch label="Archive old agent (skipped while its child agents run)" value={v.archiveOld} onValueChange={(archiveOld) => void save({ archiveOld })} />
+        {error || st.saveError ? <Text style={muted}>{error || String(st.saveError)}</Text> : null}
       </SettingsCard>
     </SettingsSection>
   );

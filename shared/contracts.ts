@@ -34,6 +34,7 @@ export const setAgentEnabledRpc = defineRpc({
 });
 
 export const DISABLED_KEY = "autoHandoff.disabled";
+export const STATE_KEY = "autoHandoff.state";
 
 export const timelineSchema = z.object({
   status: z.enum(["started", "done", "failed"]),
