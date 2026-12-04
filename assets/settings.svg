@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" font-family="-apple-system, Helvetica Neue, Helvetica, Arial, sans-serif">
+  <rect width="1600" height="1000" fill="#1F2129"/>
+  <text x="80" y="96" fill="#E8E9ED" font-size="40" font-weight="600">Auto handoff</text>
+  <text x="80" y="140" fill="#9097A6" font-size="24">Hand long agent sessions to a fresh successor before context gets expensive.</text>
+  <rect x="80" y="180" width="1440" height="770" rx="20" fill="#2A2D37" stroke="#363A46"/>
+  <g font-size="28">
+    <!-- row 1 -->
+    <text x="120" y="250" fill="#E8E9ED">Enabled</text>
+    <rect x="1376" y="222" width="84" height="46" rx="23" fill="#4F46E5"/><circle cx="1437" cy="245" r="19" fill="#fff"/>
+    <line x1="80" y1="300" x2="1520" y2="300" stroke="#363A46"/>
+    <!-- row 2 -->
+    <text x="120" y="358" fill="#E8E9ED">Context threshold (tokens)</text>
+    <text x="120" y="396" fill="#9097A6" font-size="22">Hand off after a turn that ends above this.</text>
+    <rect x="1180" y="334" width="280" height="64" rx="14" fill="#353945"/><text x="1210" y="376" fill="#E8E9ED">200000</text>
+    <line x1="80" y1="430" x2="1520" y2="430" stroke="#363A46"/>
+    <!-- row 3 -->
+    <text x="120" y="490" fill="#E8E9ED">Note writer</text>
+    <rect x="1000" y="462" width="460" height="64" rx="14" fill="#353945"/><text x="1030" y="504" fill="#E8E9ED">The agent itself</text>
+    <path d="M1420 488 l12 12 l12 -12" fill="none" stroke="#9097A6" stroke-width="3"/>
+    <line x1="80" y1="556" x2="1520" y2="556" stroke="#363A46"/>
+    <!-- row 4 -->
+    <text x="120" y="616" fill="#E8E9ED">Successor model</text>
+    <rect x="1000" y="588" width="460" height="64" rx="14" fill="#353945"/><text x="1030" y="630" fill="#E8E9ED">Codex · GPT workhorse</text>
+    <path d="M1420 614 l12 12 l12 -12" fill="none" stroke="#9097A6" stroke-width="3"/>
+    <line x1="80" y1="682" x2="1520" y2="682" stroke="#363A46"/>
+    <!-- row 5 -->
+    <text x="120" y="742" fill="#E8E9ED">Successor thinking</text>
+    <rect x="1000" y="714" width="460" height="64" rx="14" fill="#353945"/><text x="1030" y="756" fill="#E8E9ED">High</text>
+    <path d="M1420 740 l12 12 l12 -12" fill="none" stroke="#9097A6" stroke-width="3"/>
+    <line x1="80" y1="808" x2="1520" y2="808" stroke="#363A46"/>
+    <!-- row 6 -->
+    <text x="120" y="868" fill="#E8E9ED">Archive old agent (skipped while its child agents run)</text>
+    <rect x="1376" y="840" width="84" height="46" rx="23" fill="#4F46E5"/><circle cx="1437" cy="863" r="19" fill="#fff"/>
+  </g>
+</svg>

@@ -12,7 +12,8 @@
     "index.server.tsx",
     "client/",
     "server/",
-    "shared/"
+    "shared/",
+    "assets/*.png"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",

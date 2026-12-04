@@ -1,8 +1,12 @@
 {
   "id": "paseo-auto-handoff",
-  "media": [],
+  "media": [
+    "assets/timeline.png",
+    "assets/settings.png"
+  ],
   "requirements": {
     "paseo": ">=0.19.0"
   },
-  "name": "Auto handoff"
+  "name": "Auto handoff",
+  "icon": "assets/icon.png"
 }
