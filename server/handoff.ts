@@ -136,6 +136,9 @@ export async function runHandoff(
       await old.send(writerPrompt(path, "your current task"), { activeTurnBehavior: "queue" });
       // Baseline right after the daemon accepted our prompt (the agent was idle, so it is the latest
       // message). Any user message after this one is newer than the note and fails changedSince.
+      // ponytail: if a turn starts in the ms between the idle check and send(), our prompt queues behind it,
+      // the baseline is that turn's message, and the check rejects our own note. Fails safe (pauses,
+      // /handoff retries); bind to a send messageId if it ever shows up in the logs.
       await old.refresh();
       mark = { lastUserMessageAt: old.current()?.lastUserMessageAt };
       const res = await old.waitForFinish(TURN_TIMEOUT_MS);
@@ -165,7 +168,7 @@ export async function runHandoff(
     const prompt = `You are continuing work another agent started. Read ${path} first: it is your full briefing. Then check the real state (git status, git diff, git log -5) before you act, since the note can lag behind the code. Continue from "Next steps".`;
     const title = `${(snap.title ?? "Agent").replace(/ \(cont\.\)$/, "")} (cont.)`;
     if (await findSuccessor(paseo, agentId)) throw new Error("a successor appeared while the note was written");
-    const create = { config, prompt, title, labels: { [PREDECESSOR_LABEL]: agentId }, idempotencyKey: `auto-handoff:${agentId}` };
+    const create = { config, prompt, title, labels: { [PREDECESSOR_LABEL]: agentId }, idempotencyKey: `auto-handoff:${agentId}:${startedAt}` }; // per attempt; the label blocks duplicates across attempts
     const next = old.workspaceId
       ? await paseo.workspaces.ref(old.workspaceId).agents.create(create)
       : await paseo.agents.create({ ...create, cwd: old.cwd });
