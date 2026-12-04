@@ -6,7 +6,7 @@ export const settingsDoc = defineSettings({
   scope: "host",
   version: 1,
   schema: z.object({
-    enabled: z.boolean().default(true),
+    enabled: z.boolean().default(false), // opt in: turning it on hands off every running agent over the threshold
     // Hand off once the last turn's context passes this many tokens.
     thresholdTokens: z.number().int().positive().default(200_000),
     // "self": the agent writes its own note (cache is warm, knows the why).
