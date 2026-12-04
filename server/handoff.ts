@@ -55,7 +55,7 @@ async function liveDescendants(paseo: Paseo, rootId: string) {
     let cursor: string | undefined;
     do {
       const res = await paseo.agents.list({
-        filter: { labels: { "paseo.parent-agent-id": id }, includeBackground: true },
+        filter: { labels: { [PARENT_LABEL]: id }, includeBackground: true },
         page: { limit: 200, ...(cursor ? { cursor } : {}) },
       });
       for (const { agent } of res.entries) {
@@ -69,6 +69,7 @@ async function liveDescendants(paseo: Paseo, rootId: string) {
 }
 
 const PREDECESSOR_LABEL = "paseo.auto-handoff.predecessor";
+const PARENT_LABEL = "paseo.parent-agent-id";
 
 // The successor's own label is the durable record of a transfer: it exists even if a metadata write failed.
 async function findSuccessor(paseo: Paseo, agentId: string) {
@@ -105,6 +106,15 @@ export async function runHandoff(
       await trySetState(old, { phase: "transferred", successorId: existing });
       return `Already handed off to ${existing}.`;
     }
+    // Paseo routes finish notifications and follow-ups by agent id, so a successor would be cut off
+    // from the orchestrator holding this id, or from the children reporting to it. Auto retries next turn.
+    const risk = snap.labels?.[PARENT_LABEL]
+      ? "this is a subagent; its orchestrator keeps messaging the old agent"
+      : await liveDescendants(paseo, agentId).then(
+          (live) => (live.length ? `${live.length} child agent(s) still running will report to the old agent` : ""),
+          () => "could not check for running child agents", // transient: skip, don't pause
+        );
+    if (risk && !manual) return `Skipped: ${risk}.`;
     if (snap.status !== "idle") throw new Error("agent is busy; try again when it is idle");
 
     // Resolve the successor before spending a writer turn.
@@ -128,7 +138,7 @@ export async function runHandoff(
     await writeFile(join(dir, ".gitignore"), "*\n");
     const path = join(dir, `${agentId}-${startedAt}.md`); // unique per attempt: a stale note can't pass
     await setState(old, { phase: "writing", path });
-    await note(paseo, agentId, "started", `Handing off (${reason}). Writing ${path}.`);
+    await note(paseo, agentId, "started", `Handing off (${reason}). Writing ${path}.${risk ? ` Warning: ${risk}.` : ""}`);
 
     let mark: Mark;
     if (s.writer === "self") {

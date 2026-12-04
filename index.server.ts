@@ -11,7 +11,8 @@ export default function contribute(server: PluginServerContext) {
   };
 
   server.addHook("agent.turn.after", async ({ agent, outcome }, { paseo }) => {
-    if (outcome.kind !== "completed" || agent.background) return;
+    // Subagents never auto hand off (see runHandoff); skip them before any I/O.
+    if (outcome.kind !== "completed" || agent.background || agent.parentAgentId) return;
     // Any recorded state (writing, transferred, failed) means this agent is not auto-eligible.
     if (agent.metadata[DISABLED_KEY] === true || agent.metadata[STATE_KEY] || inFlight.has(agent.id)) return;
     const s = await read();

@@ -25,6 +25,7 @@ Keeps long agent sessions cheap. Every turn re-reads the whole context, so a ses
 ## Limits
 
 - The trigger needs a provider that reports context-window usage.
+- Auto handoff skips subagents (agents with a parent) and agents with running child agents. Paseo routes finish notifications and follow-ups by agent id, so the successor would lose its orchestrator or its children. Children: it retries after a later turn, once they finish. Subagents: detach one to make it eligible. `/handoff` still works on both but warns in the timeline.
 - A handoff that fails leaves the old agent running, adds a timeline row with the reason, and pauses auto handoff for that agent until `/handoff`.
 - Each agent hands off at most once. The state is kept in the agent's metadata, so it survives plugin reloads.
 - A successor on the same provider keeps the old agent's provider options. A different provider starts with its defaults.
