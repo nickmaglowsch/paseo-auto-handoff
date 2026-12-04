@@ -28,7 +28,7 @@ export const handoffNowRpc = defineRpc({
 });
 
 export const setAgentEnabledRpc = defineRpc({
-  name: "handoff.setAgentEnabled",
+  name: "handoff.toggle",
   input: z.object({ agentId: z.string(), enabled: z.boolean() }),
   output: z.object({ message: z.string() }),
 });
