@@ -1,6 +1,7 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { missingSections, SECTIONS } from "./sections";
 import { STATE_KEY, type HandoffSettings } from "../shared/contracts";
 
 type Paseo = Parameters<Parameters<PluginServerContext["addHook"]>[1]>[1]["paseo"];
@@ -10,7 +11,6 @@ const TURN_TIMEOUT_MS = 15 * 60_000;
 // Fast in-process guard. The durable guard is STATE_KEY in agent metadata, which survives reloads.
 export const inFlight = new Set<string>();
 
-const SECTIONS = ["Task", "Context", "Relevant files", "Current state", "What was tried", "Decisions", "Next steps", "Acceptance criteria", "Constraints"];
 
 function writerPrompt(path: string, subject: string) {
   return `You are handing off ${subject} to a fresh agent with zero context. Write a self-contained briefing to ${path} using exactly these markdown sections:
@@ -27,32 +27,62 @@ async function note(paseo: Paseo, agentId: string, status: "started" | "done" | 
     .catch((e: unknown) => console.error("[auto-handoff] timeline append failed", e));
 }
 
-const setState = (h: Handle, state: Record<string, string> | null) =>
-  h.setMetadata({ [STATE_KEY]: state }).catch((e: unknown) => console.error("[auto-handoff] setMetadata failed", e));
+// Throws on failure: without persisted state the durable guard is gone, so do not proceed.
+const setState = (h: Handle, state: Record<string, string>) => h.setMetadata({ [STATE_KEY]: state });
+const trySetState = (h: Handle, state: Record<string, string>) =>
+  setState(h, state).catch((e: unknown) => console.error("[auto-handoff] setMetadata failed", e));
+
+type Mark = { status?: string; lastUserMessageAt?: string | null };
+// The source changed since `mark` if it is working or got a newer user message.
+async function changedSince(h: Handle, mark: Mark) {
+  await h.refresh();
+  const cur = h.current();
+  return !cur || cur.status !== "idle" || cur.lastUserMessageAt !== mark.lastUserMessageAt;
+}
+
 
 async function isBusy(h: Handle) {
   await h.refresh();
   return h.current()?.status === "running";
 }
 
-async function liveChildren(paseo: Paseo, parentId: string) {
-  // Children carry their parent in the "paseo.parent-agent-id" label (Paseo 0.19 protocol).
-  const res = await paseo.agents.list({
-    filter: { labels: { "paseo.parent-agent-id": parentId }, statuses: ["running"], includeBackground: true },
-  });
-  return res.entries;
+// Archive cascades through every descendant, so look at the whole tree. Throws on lookup failure (fail closed).
+async function liveDescendants(paseo: Paseo, rootId: string) {
+  const live: string[] = [];
+  const queue = [rootId];
+  for (let id = queue.shift(); id; id = queue.shift()) {
+    // Children carry their parent in the "paseo.parent-agent-id" label (Paseo 0.19 protocol).
+    const res = await paseo.agents.list({ filter: { labels: { "paseo.parent-agent-id": id }, includeBackground: true } });
+    for (const { agent } of res.entries) {
+      if (agent.status === "running" || agent.status === "initializing") live.push(agent.id);
+      queue.push(agent.id);
+    }
+  }
+  return live;
 }
 
-export async function runHandoff(paseo: Paseo, agentId: string, s: HandoffSettings, reason: string): Promise<string> {
+export async function runHandoff(
+  paseo: Paseo,
+  agentId: string,
+  s: HandoffSettings,
+  reason: string,
+  manual = false,
+): Promise<string> {
   if (inFlight.has(agentId)) return "A handoff is already running for this agent.";
   inFlight.add(agentId);
   const old = paseo.agents.ref(agentId);
   let helper: Handle | undefined;
+  let successorId: string | undefined;
   try {
     await old.refresh();
     const snap = old.current();
     if (!snap || !old.cwd) throw new Error("agent not found or has no cwd");
-    if (snap.status === "running") throw new Error("agent is busy; try again when it is idle");
+    // Authoritative guard: hook payloads can be stale, persisted metadata is not.
+    const prior = snap.metadata?.[STATE_KEY] as { phase?: string; successorId?: string } | undefined;
+    if (prior?.phase === "transferred") return `Already handed off to ${prior.successorId}.`;
+    if (prior?.phase && !manual) return "Auto handoff is paused for this agent; run /handoff to retry.";
+    if (snap.archivedAt) return "Agent is archived.";
+    if (snap.status !== "idle") throw new Error("agent is busy; try again when it is idle");
 
     // Resolve the successor before spending a writer turn.
     const sameModel = !s.successorProvider;
@@ -77,12 +107,16 @@ export async function runHandoff(paseo: Paseo, agentId: string, s: HandoffSettin
     await setState(old, { phase: "writing", path });
     await note(paseo, agentId, "started", `Handing off (${reason}). Writing ${path}.`);
 
+    let mark: Mark;
     if (s.writer === "self") {
-      if (await isBusy(old)) throw new Error("agent started new work; handoff skipped");
-      await old.send(writerPrompt(path, "your current task"));
+      // Queue, never interrupt: if the user sends something first, the note is written after it.
+      await old.send(writerPrompt(path, "your current task"), { activeTurnBehavior: "queue" });
       const res = await old.waitForFinish(TURN_TIMEOUT_MS);
       if (res.status !== "idle") throw new Error(`writer turn ended with status ${res.status}`);
+      await old.refresh();
+      mark = { lastUserMessageAt: old.current()?.lastUserMessageAt }; // our own prompt is the last one
     } else {
+      mark = { lastUserMessageAt: snap.lastUserMessageAt };
       // A different model cannot see this agent's history, so pass the recent timeline.
       const page = await old.timeline.refetch({ direction: "tail", limit: 400 });
       // ponytail: crude char cap on the newest history; summarize in chunks if notes come out thin.
@@ -97,37 +131,45 @@ export async function runHandoff(paseo: Paseo, agentId: string, s: HandoffSettin
     }
 
     const info = await stat(path).catch(() => null);
-    const body = info ? await readFile(path, "utf8") : "";
-    if (!info?.isFile() || info.mtimeMs < startedAt || body.length < 200 || !body.includes("## Next steps")) {
-      throw new Error(`handoff note missing or incomplete at ${path}`);
-    }
+    const body = info?.isFile() && info.mtimeMs >= startedAt ? await readFile(path, "utf8") : "";
+    const missing = body ? missingSections(body) : SECTIONS;
+    if (missing.length) throw new Error(`handoff note at ${path} is missing or has empty sections: ${missing.join(", ")}`);
+    // Anything the user sent after the note was written is not in it: start over rather than lose it.
+    if (await changedSince(old, mark)) throw new Error("agent got new work while the note was written; note is stale");
 
     const prompt = `You are continuing work another agent started. Read ${path} first: it is your full briefing. Then check the real state (git status, git diff, git log -5) before you act, since the note can lag behind the code. Continue from "Next steps".`;
     const title = `${(snap.title ?? "Agent").replace(/ \(cont\.\)$/, "")} (cont.)`;
     const next = old.workspaceId
       ? await paseo.workspaces.ref(old.workspaceId).agents.create({ config, prompt, title })
       : await paseo.agents.create({ config, prompt, title, cwd: old.cwd });
-    // Record the successor before anything else can fail, so nothing ever creates a second one.
-    await setState(old, { phase: "transferred", path, successorId: next.id });
+    successorId = next.id;
+    // From here on the transfer happened: never mark failed, never create a second successor.
+    await trySetState(old, { phase: "transferred", path, successorId });
     let msg = `Handed off to ${next.id} (${provider}). Note: ${path}.`;
-
     if (s.archiveOld) {
-      const children = await liveChildren(paseo, agentId).catch(() => []);
-      if (await isBusy(old)) msg += " Not archived: this agent started new work.";
-      else if (children.length) msg += ` Not archived: ${children.length} child agent(s) still running (archiving would stop them).`;
-      else {
+      const blocker = await (async () => {
+        if (await changedSince(old, mark)) return "this agent started new work";
+        const live = await liveDescendants(paseo, agentId);
+        return live.length ? `${live.length} descendant agent(s) still running (archiving would stop them)` : null;
+      })().catch((e: unknown) => `could not check descendants (${e instanceof Error ? e.message : e})`);
+      if (!blocker) {
         await note(paseo, agentId, "done", `${msg} Archiving this agent.`);
         await old.archive().catch((e: unknown) => console.error("[auto-handoff] archive failed", e));
         return msg;
       }
+      msg += ` Not archived: ${blocker}.`;
     }
     await note(paseo, agentId, "done", msg);
     return msg;
   } catch (e) {
     const msg = `Handoff failed: ${e instanceof Error ? e.message : String(e)}`;
     console.error("[auto-handoff]", agentId, msg);
+    if (successorId) {
+      await note(paseo, agentId, "done", `Handed off to ${successorId}, but finishing up failed: ${msg}`);
+      return msg;
+    }
     // "failed" stops auto-retries; /handoff clears it.
-    await setState(old, { phase: "failed", error: msg });
+    await trySetState(old, { phase: "failed", error: msg });
     await note(paseo, agentId, "failed", `${msg} Auto-handoff is paused for this agent; run /handoff to retry.`);
     return msg;
   } finally {

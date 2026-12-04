@@ -16,9 +16,8 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
   }
   const v = st.values;
   // Switches save at once; text fields wait for Save so half-typed values never go live.
-  const save = async (patch: Partial<HandoffSettings>) => {
-    if (await st.save({ ...v, ...patch }, st.revision)) setDraft({});
-  };
+  // Switches save only their own key and leave text drafts alone.
+  const save = (patch: Partial<HandoffSettings>) => st.save({ ...v, ...patch }, st.revision);
   const edit = (key: keyof Draft) => (t: string) => setDraft((d) => ({ ...d, [key]: t.trim() }));
 
   const saveText = () => {
@@ -29,7 +28,11 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
     if (writer !== "self" && !MODEL.test(writer)) return setError('Writer must be "self" or provider/model.');
     if (successorProvider && !MODEL.test(successorProvider)) return setError("Successor model must be provider/model or empty.");
     setError("");
-    void save({ thresholdTokens: threshold, writer, successorProvider, successorThinking: draft.successorThinking ?? v.successorThinking });
+    const sent = draft;
+    void save({ thresholdTokens: threshold, writer, successorProvider, successorThinking: draft.successorThinking ?? v.successorThinking }).then((ok) => {
+      // Clear only what was saved; keep anything typed while the save was in flight.
+      if (ok) setDraft((d) => Object.fromEntries(Object.entries(d).filter(([k, val]) => sent[k as keyof Draft] !== val)));
+    });
   };
   const muted = { color: theme.colors.foregroundMuted };
 

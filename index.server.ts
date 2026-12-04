@@ -26,13 +26,8 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(handoffNowRpc, async ({ agentId }, { paseo }) => {
     const s = await read();
-    const ref = paseo.agents.ref(agentId);
-    await ref.refresh();
-    const state = ref.current()?.metadata?.[STATE_KEY] as { phase?: string } | undefined;
-    if (state?.phase === "transferred") return { message: "Already handed off." };
-    if (state?.phase === "writing" && inFlight.has(agentId)) return { message: "A handoff is already running." };
-    void runHandoff(paseo, agentId, s, "manual");
-    return { message: "Handoff started. Watch this agent's timeline." };
+    void runHandoff(paseo, agentId, s, "manual", true);
+    return { message: "Handoff started (if not already done). Watch this agent's timeline." };
   });
 
   server.handle(setAgentEnabledRpc, async ({ agentId, enabled }, { paseo }) => {
