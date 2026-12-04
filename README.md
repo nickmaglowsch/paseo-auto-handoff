@@ -13,8 +13,8 @@ Keeps long agent sessions cheap. Every turn re-reads the whole context, so a ses
 
 - **Enabled**: off by default. When you turn it on, every running agent over the threshold hands off after its next completed turn.
 - **Context threshold**: default 200,000 tokens.
-- **Note writer**: `self` (default) asks the old agent to write its own note. Its context is already cached and it knows why decisions were made. Any `provider/model` value starts a background helper agent that writes the note from the last 400 timeline entries. The helper re-reads that history uncached, so it is rarely cheaper.
-- **Successor model** and **Successor thinking**: empty keeps the old agent's provider, model, mode and thinking. Set them to switch models on handoff, for example to a different family for review.
+- **Note writer**: `self` (default) asks the old agent to write its own note. Its context is already cached and it knows why decisions were made. Picking a model instead starts a background helper agent that writes the note from the last 400 timeline entries. The helper re-reads that history uncached, so it is rarely cheaper.
+- **Successor model** and **Successor thinking**: dropdowns list the models and thinking levels of the providers configured in Paseo. "Same as old agent" keeps the old agent's provider, model, mode and thinking. Set them to switch models on handoff, for example to a different family for review.
 - **Archive old agent**: on by default. Skipped while the old agent has running child agents or started new work, because archiving would stop them.
 
 ## Commands
