@@ -1,6 +1,6 @@
 // Small helpers, node built-ins only: testable with plain node (test/sections.check.ts).
-import { mkdir, realpath, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 export const SECTIONS = ["Task", "Context", "Relevant files", "Current state", "What was tried", "Decisions", "Next steps", "Acceptance criteria", "Constraints"];
 
 export function missingSections(body: string) {
@@ -32,4 +32,21 @@ export async function prepareHandoffDir(cwd: string) {
     if (e.code !== "EEXIST") throw e;
   });
   return dir;
+}
+
+// The note path must be free before the writer runs, so a planted link can't redirect the write.
+// (Not pre-created: Claude refuses to overwrite a file it has not read.)
+export async function assertFree(path: string) {
+  const hit = await lstat(path).then(() => true, (e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? false : Promise.reject(e)));
+  if (hit) throw new Error(`${path} already exists; refusing to reuse it`);
+}
+
+// Reads the note only if it still resolves to <cwd>/.handoff/<name> and was written after `since`.
+// ponytail: check-then-read; a swap in between needs a racer inside the workspace, which could already
+// write anywhere the agent can. Read through one descriptor if that ever matters.
+export async function readNote(cwd: string, path: string, since: number) {
+  const real = await realpath(path).catch(() => "");
+  if (real !== join(await realpath(cwd), ".handoff", basename(path))) return "";
+  const info = await stat(real);
+  return info.isFile() && info.mtimeMs >= since ? readFile(real, "utf8") : "";
 }

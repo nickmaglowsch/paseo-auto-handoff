@@ -3,7 +3,7 @@ import assert from "node:assert";
 import { mkdtemp, readFile, symlink, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { canClearInPlace, missingSections, prepareHandoffDir } from "../server/sections.ts";
+import { canClearInPlace, assertFree, missingSections, prepareHandoffDir, readNote } from "../server/sections.ts";
 
 const all = ["Task", "Context", "Relevant files", "Current state", "What was tried", "Decisions", "Next steps", "Acceptance criteria", "Constraints"];
 const full = all.map((s) => `## ${s}\nsomething real\n`).join("\n");
@@ -33,4 +33,14 @@ await mkdir(join(ws3, ".handoff"));
 await symlink(join(outside, "victim"), join(ws3, ".handoff/.gitignore")); // dangling link out of the workspace
 await prepareHandoffDir(ws3);
 await assert.rejects(readFile(join(outside, "victim")), /ENOENT/); // not followed
+const note = join(ws, ".handoff/n.md");
+await assertFree(note);
+await writeFile(note, "## Task\nx\n");
+assert.equal(await readNote(ws, note, 0), "## Task\nx\n");
+assert.equal(await readNote(ws, note, Date.now() + 60_000), ""); // stale
+await writeFile(join(outside, "secret"), "outside");
+const linked = join(ws, ".handoff/l.md");
+await symlink(join(outside, "secret"), linked);
+await assert.rejects(assertFree(linked), /already exists/); // a planted link blocks the write
+assert.equal(await readNote(ws, linked, 0), ""); // and is never read
 console.log("sections check ok");

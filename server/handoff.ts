@@ -1,7 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { canClearInPlace, missingSections, prepareHandoffDir, SECTIONS } from "./sections";
+import { canClearInPlace, assertFree, missingSections, prepareHandoffDir, readNote, SECTIONS } from "./sections";
 import { STATE_KEY, type HandoffSettings } from "../shared/contracts";
 
 type Paseo = Parameters<Parameters<PluginServerContext["addHook"]>[1]>[1]["paseo"];
@@ -144,6 +143,7 @@ export async function runHandoff(
     const startedAt = Date.now();
     const dir = await prepareHandoffDir(old.cwd);
     const path = join(dir, `${agentId}-${startedAt}.md`); // unique per attempt: a stale note can't pass
+    await assertFree(path);
     await setState(old, { phase: "writing", path });
     await note(paseo, agentId, "started", `Handing off (${reason}). Writing ${path}.${risk ? ` Warning: ${risk}.` : ""}`);
 
@@ -175,8 +175,7 @@ export async function runHandoff(
       if (res.status !== "idle") throw new Error(`writer agent ended with status ${res.status}`);
     }
 
-    const info = await stat(path).catch(() => null);
-    const body = info?.isFile() && info.mtimeMs >= startedAt ? await readFile(path, "utf8") : "";
+    const body = await readNote(old.cwd, path, startedAt);
     const missing = body ? missingSections(body) : SECTIONS;
     if (missing.length) throw new Error(`handoff note at ${path} is missing or has empty sections: ${missing.join(", ")}`);
     // Anything the user sent after the note was written is not in it: start over rather than lose it.
