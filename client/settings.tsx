@@ -75,13 +75,14 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
         <SettingsSelect label="Note writer" value={v.writer} options={writerOpts} onValueChange={(writer) => void save({ writer })} />
         <SettingsSelect
           label="Successor model"
+          hint="Same as old agent hands Claude agents off in place, in the same tab. Another model starts a new agent."
           value={v.successorProvider}
           options={successorOpts}
           // A thinking option belongs to a model, so reset it when the model changes.
           onValueChange={(successorProvider) => void save({ successorProvider, successorThinking: "" })}
         />
         <SettingsSelect label="Successor thinking" value={v.successorThinking} options={thinkingOpts} onValueChange={(successorThinking) => void save({ successorThinking })} />
-        <SettingsSwitch label="Archive old agent (skipped while its child agents run)" value={v.archiveOld} onValueChange={(archiveOld) => void save({ archiveOld })} />
+        <SettingsSwitch label="Archive old agent (new-agent handoffs; skipped while its child agents run)" value={v.archiveOld} onValueChange={(archiveOld) => void save({ archiveOld })} />
         {models.isError ? <Text style={muted}>Could not load models: {String(models.error)}</Text> : null}
         {error || st.saveError ? <Text style={muted}>{error || String(st.saveError)}</Text> : null}
       </SettingsCard>

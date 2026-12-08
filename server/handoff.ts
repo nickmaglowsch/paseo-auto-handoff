@@ -1,7 +1,7 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { missingSections, SECTIONS } from "./sections";
+import { canClearInPlace, missingSections, prepareHandoffDir, SECTIONS } from "./sections";
 import { STATE_KEY, type HandoffSettings } from "../shared/contracts";
 
 type Paseo = Parameters<Parameters<PluginServerContext["addHook"]>[1]>[1]["paseo"];
@@ -92,34 +92,43 @@ export async function runHandoff(
   const old = paseo.agents.ref(agentId);
   let helper: Handle | undefined;
   let successorId: string | undefined;
+  let cleared = ""; // note path once /clear has run: the old context is gone, never treat that as a plain failure
   try {
     await old.refresh();
     const snap = old.current();
     if (!snap || !old.cwd) throw new Error("agent not found or has no cwd");
     // Authoritative guard: hook payloads can be stale, persisted metadata is not.
-    const prior = snap.metadata?.[STATE_KEY] as { phase?: string; successorId?: string } | undefined;
+    const prior = snap.metadata?.[STATE_KEY] as { phase?: string; successorId?: string; resumeAt?: string } | undefined;
     if (prior?.phase === "transferred") return `Already handed off to ${prior.successorId}.`;
-    if (prior?.phase && !manual) return "Auto handoff is paused for this agent; run /handoff to retry.";
+    // "cleared" = handed off in place before; it may hand off again, but never on the turn that
+    // reads the note, or a fresh context that starts over the threshold would loop.
+    if (prior?.phase === "cleared") {
+      if (!manual && (snap.lastUserMessageAt ?? "") === prior.resumeAt) return "Skipped: no new message since the last clear.";
+    } else if (prior?.phase && !manual) return "Auto handoff is paused for this agent; run /handoff to retry.";
     if (snap.archivedAt) return "Agent is archived.";
     const existing = await findSuccessor(paseo, agentId);
     if (existing) {
       await trySetState(old, { phase: "transferred", successorId: existing });
       return `Already handed off to ${existing}.`;
     }
-    // Paseo routes finish notifications and follow-ups by agent id, so a successor would be cut off
-    // from the orchestrator holding this id, or from the children reporting to it. Auto retries next turn.
-    const risk = snap.labels?.[PARENT_LABEL]
-      ? "this is a subagent; its orchestrator keeps messaging the old agent"
-      : await liveDescendants(paseo, agentId).then(
-          (live) => (live.length ? `${live.length} child agent(s) still running will report to the old agent` : ""),
-          () => "could not check for running child agents", // transient: skip, don't pause
-        );
-    if (risk && !manual) return `Skipped: ${risk}.`;
-    if (snap.status !== "idle") throw new Error("agent is busy; try again when it is idle");
-
     // Resolve the successor before spending a writer turn.
     const sameModel = !s.successorProvider;
     const model = snap.model ?? old.runtimeInfo?.model ?? null;
+    const inPlace = canClearInPlace({ provider: snap.provider, model, thinking: snap.thinkingOptionId ?? null }, s);
+    // Paseo routes finish notifications and follow-ups by agent id, so a successor would be cut off
+    // from the orchestrator holding this id, or from the children reporting to it. Auto retries next turn.
+    // In place keeps the id, so neither applies.
+    const risk = inPlace
+      ? ""
+      : snap.labels?.[PARENT_LABEL]
+        ? "this is a subagent; its orchestrator keeps messaging the old agent"
+        : await liveDescendants(paseo, agentId).then(
+            (live) => (live.length ? `${live.length} child agent(s) still running will report to the old agent` : ""),
+            () => "could not check for running child agents", // transient: skip, don't pause
+          );
+    if (risk && !manual) return `Skipped: ${risk}.`;
+    if (snap.status !== "idle") throw new Error("agent is busy; try again when it is idle");
+
     const provider = s.successorProvider || (model ? `${snap.provider}/${model}` : "");
     if (!provider.includes("/")) throw new Error("cannot resolve provider/model for the successor; set Successor model");
     const sameFamily = provider.split("/")[0] === snap.provider;
@@ -133,9 +142,7 @@ export async function runHandoff(
     };
 
     const startedAt = Date.now();
-    const dir = join(old.cwd, ".handoff");
-    await mkdir(dir, { recursive: true });
-    await writeFile(join(dir, ".gitignore"), "*\n");
+    const dir = await prepareHandoffDir(old.cwd);
     const path = join(dir, `${agentId}-${startedAt}.md`); // unique per attempt: a stale note can't pass
     await setState(old, { phase: "writing", path });
     await note(paseo, agentId, "started", `Handing off (${reason}). Writing ${path}.${risk ? ` Warning: ${risk}.` : ""}`);
@@ -175,6 +182,38 @@ export async function runHandoff(
     // Anything the user sent after the note was written is not in it: start over rather than lose it.
     if (await changedSince(old, mark)) throw new Error("agent got new work while the note was written; note is stale");
 
+    if (inPlace) {
+      const sessionOf = () => old.current()?.persistence?.sessionId ?? old.runtimeInfo?.sessionId ?? null;
+      const before = sessionOf();
+      await setState(old, { phase: "clearing", path });
+      // Last freshness check right before /clear: anything the user sent after the note is not in it.
+      if (await changedSince(old, mark)) throw new Error("agent got new work while the note was written; note is stale");
+      // Queue, never interrupt, so a user turn that slips in still finishes. Wait for /clear to end:
+      // a prompt queued right behind it gets dropped.
+      // ponytail: a user message landing in the ms between the check and this send runs, then is cleared
+      // with the rest; its turn stays on screen. A conditional send in the SDK would close it.
+      cleared = path; // from here the context may be gone: never let the catch drop the note path
+      const res = await old.run("/clear", { activeTurnBehavior: "queue" });
+      if (res.status !== "idle") throw new Error(`/clear ended with status ${res.status}`);
+      await old.refresh();
+      const after = sessionOf();
+      // No new session means the context is intact: fail (pauses auto handoff) rather than guess.
+      if (!after || after === before) {
+        cleared = ""; // context intact: a plain failure, which pauses auto handoff
+        throw new Error("/clear did not start a new session; the context is unchanged");
+      }
+      const used = snap.lastUsage?.contextWindowUsedTokens;
+      const at = used ? ` at ${Math.round(used / 1000)}k tokens` : "";
+      await note(paseo, agentId, "done", `Context cleared${at}. Everything above stays here to read; the model no longer sees it and continues from ${path}.`);
+      await old.send(`Your context was just cleared to save tokens. Read ${path} first: it is your full briefing, written by you before the clear. Then check the real state (git status, git diff, git log -5) before you act, since the note can lag behind the code. Continue from "Next steps".`, { activeTurnBehavior: "queue" });
+      await old.refresh();
+      // ponytail: if a user turn starts before the resume prompt, resumeAt is that turn's and the guard
+      // lets the resume turn trigger once more. Only matters when a fresh context already exceeds the
+      // threshold; bind to the resume's messageId if that ever loops.
+      await trySetState(old, { phase: "cleared", path, sessionId: after, resumeAt: old.current()?.lastUserMessageAt ?? "" });
+      return `Handed off in place (session ${before} -> ${after}). Note: ${path}.`;
+    }
+
     const prompt = `You are continuing work another agent started. Read ${path} first: it is your full briefing. Then check the real state (git status, git diff, git log -5) before you act, since the note can lag behind the code. Continue from "Next steps".`;
     const title = `${(snap.title ?? "Agent").replace(/ \(cont\.\)$/, "")} (cont.)`;
     if (await findSuccessor(paseo, agentId)) throw new Error("a successor appeared while the note was written");
@@ -211,6 +250,12 @@ export async function runHandoff(
   } catch (e) {
     const msg = `Handoff failed: ${e instanceof Error ? e.message : String(e)}`;
     console.error("[auto-handoff]", agentId, msg);
+    if (cleared) {
+      // The context is already gone, so a retry would write a note from nothing. Stay eligible and tell the user.
+      await trySetState(old, { phase: "cleared", path: cleared, resumeAt: "" });
+      await note(paseo, agentId, "failed", `${msg}. The context may already be cleared: if the agent lost it, ask it to read ${cleared}.`);
+      return msg;
+    }
     if (successorId) {
       await note(paseo, agentId, "done", `Handed off to ${successorId}, but finishing up failed: ${msg}`);
       return msg;

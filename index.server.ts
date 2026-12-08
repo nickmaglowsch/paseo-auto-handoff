@@ -11,10 +11,11 @@ export default function contribute(server: PluginServerContext) {
   };
 
   server.addHook("agent.turn.after", async ({ agent, outcome }, { paseo }) => {
-    // Subagents never auto hand off (see runHandoff); skip them before any I/O.
-    if (outcome.kind !== "completed" || agent.background || agent.parentAgentId) return;
-    // Any recorded state (writing, transferred, failed) means this agent is not auto-eligible.
-    if (agent.metadata[DISABLED_KEY] === true || agent.metadata[STATE_KEY] || inFlight.has(agent.id)) return;
+    // Subagents go on: an in-place handoff keeps their id. runHandoff skips the ones that need a new agent.
+    if (outcome.kind !== "completed" || agent.background) return;
+    // Any recorded state but "cleared" (writing, clearing, transferred, failed) means not auto-eligible.
+    const phase = (agent.metadata[STATE_KEY] as { phase?: string } | undefined)?.phase;
+    if (agent.metadata[DISABLED_KEY] === true || (phase && phase !== "cleared") || inFlight.has(agent.id)) return;
     const s = await read();
     if (!s.enabled) return;
     const ref = paseo.agents.ref(agent.id);
