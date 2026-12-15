@@ -3,7 +3,7 @@ import assert from "node:assert";
 import { mkdtemp, readFile, symlink, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { canClearInPlace, assertFree, missingSections, prepareHandoffDir, readNote } from "../server/sections.ts";
+import { canClearInPlace, assertFree, missingSections, prepareHandoffDir, readNote, recordedAfter } from "../server/sections.ts";
 
 const all = ["Task", "Context", "Relevant files", "Current state", "What was tried", "Decisions", "Next steps", "Acceptance criteria", "Constraints"];
 const full = all.map((s) => `## ${s}\nsomething real\n`).join("\n");
@@ -43,4 +43,12 @@ const linked = join(ws, ".handoff/l.md");
 await symlink(join(outside, "secret"), linked);
 await assert.rejects(assertFree(linked), /already exists/); // a planted link blocks the write
 assert.equal(await readNote(ws, linked, 0), ""); // and is never read
+
+// send() resolves before the snapshot shows the prompt: wait for lastUserMessageAt to move off the old value.
+{
+  const seen = ["t1", "t1", "t2", "t3"];
+  assert.equal(await recordedAfter(async () => seen.shift(), "t1", 1_000, 1), "t2");
+  await assert.rejects(recordedAfter(async () => "t1", "t1", 20, 1), /never recorded/);
+  assert.equal(await recordedAfter(async () => "t1", undefined, 1_000, 1), "t1"); // no earlier message at all
+}
 console.log("sections check ok");

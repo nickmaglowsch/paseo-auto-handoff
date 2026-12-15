@@ -1,6 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { join } from "node:path";
-import { canClearInPlace, assertFree, missingSections, prepareHandoffDir, readNote, SECTIONS } from "./sections";
+import { canClearInPlace, assertFree, missingSections, prepareHandoffDir, readNote, recordedAfter, SECTIONS } from "./sections";
 import { STATE_KEY, type HandoffSettings } from "../shared/contracts";
 
 type Paseo = Parameters<Parameters<PluginServerContext["addHook"]>[1]>[1]["paseo"];
@@ -149,15 +149,16 @@ export async function runHandoff(
 
     let mark: Mark;
     if (s.writer === "self") {
+      await old.refresh();
+      const prev = old.current()?.lastUserMessageAt;
       // Queue, never interrupt: if the user sends something first, the note is written after it.
       await old.send(writerPrompt(path, "your current task"), { activeTurnBehavior: "queue" });
-      // Baseline right after the daemon accepted our prompt (the agent was idle, so it is the latest
-      // message). Any user message after this one is newer than the note and fails changedSince.
-      // ponytail: if a turn starts in the ms between the idle check and send(), our prompt queues behind it,
-      // the baseline is that turn's message, and the check rejects our own note. Fails safe (pauses,
-      // /handoff retries); bind to a send messageId if it ever shows up in the logs.
-      await old.refresh();
-      mark = { lastUserMessageAt: old.current()?.lastUserMessageAt };
+      // Baseline = our prompt's own time. send() resolves before the snapshot shows it, so reading the
+      // snapshot right away could return the message before ours and reject our own note as "new work".
+      // Any user message after ours is newer than the note and fails changedSince.
+      // ponytail: if a turn starts in the ms between the idle check and send(), the first new message is
+      // that turn's, and the check rejects our own note. Fails safe (pauses, /handoff retries).
+      mark = { lastUserMessageAt: await recordedAfter(() => old.refresh().then(() => old.current()?.lastUserMessageAt), prev) };
       const res = await old.waitForFinish(TURN_TIMEOUT_MS);
       if (res.status !== "idle") throw new Error(`writer turn ended with status ${res.status}`);
     } else {
@@ -204,12 +205,16 @@ export async function runHandoff(
       const used = snap.lastUsage?.contextWindowUsedTokens;
       const at = used ? ` at ${Math.round(used / 1000)}k tokens` : "";
       await note(paseo, agentId, "done", `Context cleared${at}. Everything above stays here to read; the model no longer sees it and continues from ${path}.`);
+      const beforeResume = old.current()?.lastUserMessageAt;
       await old.send(`Your context was just cleared to save tokens. Read ${path} first: it is your full briefing, written by you before the clear. Then check the real state (git status, git diff, git log -5) before you act, since the note can lag behind the code. Continue from "Next steps".`, { activeTurnBehavior: "queue" });
-      await old.refresh();
+      // resumeAt is the resume prompt's own time, read the same way as the writer baseline above.
       // ponytail: if a user turn starts before the resume prompt, resumeAt is that turn's and the guard
       // lets the resume turn trigger once more. Only matters when a fresh context already exceeds the
       // threshold; bind to the resume's messageId if that ever loops.
-      await trySetState(old, { phase: "cleared", path, sessionId: after, resumeAt: old.current()?.lastUserMessageAt ?? "" });
+      const resumeAt = await recordedAfter(() => old.refresh().then(() => old.current()?.lastUserMessageAt), beforeResume).catch(
+        () => old.current()?.lastUserMessageAt ?? "",
+      );
+      await trySetState(old, { phase: "cleared", path, sessionId: after, resumeAt });
       return `Handed off in place (session ${before} -> ${after}). Note: ${path}.`;
     }
 

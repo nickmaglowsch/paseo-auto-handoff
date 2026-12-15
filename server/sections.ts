@@ -50,3 +50,20 @@ export async function readNote(cwd: string, path: string, since: number) {
   const info = await stat(real);
   return info.isFile() && info.mtimeMs >= since ? readFile(real, "utf8") : "";
 }
+
+// `send()` resolves once the daemon accepts a prompt, before the agent snapshot shows it. Read
+// `lastUserMessageAt` until it moves off `prev`: the first new value is that prompt when the agent was idle.
+export async function recordedAfter(
+  read: () => Promise<string | null | undefined>,
+  prev: string | null | undefined,
+  timeoutMs = 30_000,
+  intervalMs = 250,
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const at = await read();
+    if (at && at !== prev) return at;
+    if (Date.now() >= deadline) throw new Error("the prompt was never recorded as the agent's last message");
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+}
